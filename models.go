@@ -24,6 +24,7 @@ type pkbnDomain struct {
 
 type pkbnRecord struct {
 	Content string `json:"content"`
+	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Notes   string `json:"notes"`
 	Prio    string `json:"prio"`
@@ -151,7 +152,6 @@ func porkbunRecordPayload(record libdns.Record, credentials *ApiCredentials, zon
 	var data string
 	switch rec := record.(type) {
 	case libdns.SRV:
-		trimmedName = fmt.Sprintf("_%s._%s.%s", rec.Service, rec.Transport, rec.Name)
 		data = fmt.Sprintf("%d %d %s", rec.Weight, rec.Port, rec.Target)
 	default:
 		data = rr.Data

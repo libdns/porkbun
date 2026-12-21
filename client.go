@@ -55,34 +55,92 @@ func (p *Provider) getCredentials() ApiCredentials {
 	return ApiCredentials{p.APIKey, p.APISecretKey}
 }
 
-// UpdateRecords adds records to the zone. It returns the records that were added.
-func (p *Provider) updateRecords(_ context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
+func (p *Provider) setRRset(zone string, records []libdns.Record) ([]libdns.Record, error) {
 	credentials := p.getCredentials()
 	trimmedZone := LibdnsZoneToPorkbunDomain(zone)
+	rr := records[0].RR()
 
-	var createdRecords []libdns.Record
+	credentialJson, err := json.Marshal(credentials)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := fmt.Sprintf("/dns/retrieveByNameType/%s/%s/%s", trimmedZone, rr.Type, LibdnsNameToPorkbunName(rr.Name, zone))
+	response, err := MakeApiRequest(endpoint, bytes.NewReader(credentialJson), pkbnRecordsResponse{})
+	if err != nil {
+		return nil, err
+	}
+	if response.Status != "SUCCESS" {
+		return nil, fmt.Errorf("invalid response status %s", response.Status)
+	}
+	existing := response.Records
 
+	var set, changed []libdns.Record
+	var payloads []pkbnRecordPayload
+	seen := map[[2]string]bool{}
 	for _, record := range records {
-		trimmedName := LibdnsNameToPorkbunName(record.RR().Name, zone)
-		reqBody, err := porkbunRecordPayload(record, &credentials, zone)
-		reqJson, err := json.Marshal(reqBody)
+		payload, err := porkbunRecordPayload(record, &credentials, zone)
 		if err != nil {
 			return nil, err
 		}
-		response, err := MakeApiRequest(fmt.Sprintf("/dns/editByNameType/%s/%s/%s", trimmedZone, record.RR().Type, trimmedName), bytes.NewReader(reqJson), pkbnResponseStatus{})
-		if err != nil {
-			return nil, err
+		if seen[[2]string{payload.Content, payload.TTL}] {
+			set = append(set, record)
+			continue
 		}
-
-		if response.Status != "SUCCESS" {
-			return nil, fmt.Errorf(
-				"invalid response status %s %s", response.Status, response.Message,
-			)
+		seen[[2]string{payload.Content, payload.TTL}] = true
+		i := indexOfRecord(existing, payload, true)
+		if i < 0 {
+			changed = append(changed, record)
+			payloads = append(payloads, payload)
+			continue
 		}
-		createdRecords = append(createdRecords, record)
+		existing = append(existing[:i], existing[i+1:]...)
+		set = append(set, record)
 	}
 
-	return createdRecords, nil
+	for i, payload := range payloads {
+		endpoint := "/dns/create/" + trimmedZone
+		if len(existing) > 0 {
+			j := indexOfRecord(existing, payload, false)
+			if j < 0 {
+				j = 0
+			}
+			endpoint = fmt.Sprintf("/dns/edit/%s/%s", trimmedZone, existing[j].ID)
+			existing = append(existing[:j], existing[j+1:]...)
+		}
+		reqJson, err := json.Marshal(payload)
+		if err != nil {
+			return set, err
+		}
+		response, err := MakeApiRequest(endpoint, bytes.NewReader(reqJson), pkbnResponseStatus{})
+		if err != nil {
+			return set, err
+		}
+		if response.Status != "SUCCESS" {
+			return set, response
+		}
+		set = append(set, changed[i])
+	}
+
+	for _, record := range existing {
+		response, err := MakeApiRequest(fmt.Sprintf("/dns/delete/%s/%s", trimmedZone, record.ID), bytes.NewReader(credentialJson), pkbnResponseStatus{})
+		if err != nil {
+			return set, err
+		}
+		if response.Status != "SUCCESS" {
+			return set, response
+		}
+	}
+
+	return set, nil
+}
+
+func indexOfRecord(records []pkbnRecord, payload pkbnRecordPayload, matchTTL bool) int {
+	for i, record := range records {
+		if record.Content == payload.Content && (!matchTTL || record.TTL == payload.TTL) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (p *Provider) getZones(_ context.Context) ([]libdns.Zone, error) {
