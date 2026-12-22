@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/libdns/libdns"
@@ -87,46 +88,27 @@ func (p *Provider) AppendRecords(_ context.Context, zone string, records []libdn
 
 // SetRecords sets the records in the zone, either by updating existing records or creating new ones.
 // It returns the updated records.
-func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
-	var updates []libdns.Record
-	var creates []libdns.Record
+func (p *Provider) SetRecords(_ context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
+	type rrsetKey struct{ name, typ string }
+	var keys []rrsetKey
+	rrsets := map[rrsetKey][]libdns.Record{}
+	for _, record := range records {
+		rr := record.RR()
+		key := rrsetKey{strings.ToLower(LibdnsNameToPorkbunName(rr.Name, zone)), rr.Type}
+		if _, ok := rrsets[key]; !ok {
+			keys = append(keys, key)
+		}
+		rrsets[key] = append(rrsets[key], record)
+	}
+
 	var results []libdns.Record
-	existingRecords, err := p.GetRecords(ctx, zone)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, r := range records {
-		var found libdns.Record = nil
-		for _, existingRecord := range existingRecords {
-			if existingRecord.RR().Name == r.RR().Name && existingRecord.RR().Type == r.RR().Type {
-				found = existingRecord
-				break
-			}
-		}
-
-		if found != nil {
-			if found.RR() != r.RR() {
-				updates = append(updates, r)
-			} else {
-				results = append(results, found)
-			}
-		} else {
-			creates = append(creates, r)
+	for _, key := range keys {
+		set, err := p.setRRset(zone, rrsets[key])
+		results = append(results, set...)
+		if err != nil {
+			return results, err
 		}
 	}
-
-	created, err := p.AppendRecords(ctx, zone, creates)
-	if err != nil {
-		return nil, err
-	}
-	updated, err := p.updateRecords(ctx, zone, updates)
-	if err != nil {
-		return nil, err
-	}
-
-	results = append(results, created...)
-	results = append(results, updated...)
 	return results, nil
 }
 

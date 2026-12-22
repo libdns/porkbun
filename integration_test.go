@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/netip"
 	"os"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,6 +155,42 @@ func TestProvider_SetRecords(t *testing.T) {
 
 			t.Logf("Set record ttl")
 		})
+	}
+}
+
+func TestProvider_SetRecords_ReplacesRRset(t *testing.T) {
+	provider, zone := getProvider(t)
+
+	txt := func(text string) libdns.TXT {
+		return libdns.TXT{Name: "libdns_set_rrset", TTL: 600 * time.Second, Text: text}
+	}
+
+	// DeleteRecords removes every TXT record with this name.
+	_, _ = provider.DeleteRecords(context.TODO(), zone, []libdns.Record{txt("")})
+	t.Cleanup(func() {
+		_, _ = provider.DeleteRecords(context.TODO(), zone, []libdns.Record{txt("")})
+	})
+
+	if _, err := provider.SetRecords(context.TODO(), zone, []libdns.Record{txt("one"), txt("two")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.SetRecords(context.TODO(), zone, []libdns.Record{txt("two"), txt("three")}); err != nil {
+		t.Fatal(err)
+	}
+
+	records, err := provider.GetRecords(context.TODO(), zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, record := range records {
+		if rr := record.RR(); rr.Name == "libdns_set_rrset" && rr.Type == "TXT" {
+			got = append(got, rr.Data)
+		}
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != "three,two" {
+		t.Errorf("TXT records %v, want [three two]", got)
 	}
 }
 
